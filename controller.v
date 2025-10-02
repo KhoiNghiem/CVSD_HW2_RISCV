@@ -1,0 +1,202 @@
+
+module controller #(
+    parameter DATA_WIDTH = 32,
+    parameter ADDR_WIDTH = 32
+)(
+    input  wire                i_clk,
+    input  wire                i_rst_n,
+
+    // Tín hiệu từ decoder
+    input  wire [5:0]          inst_type,   // {R,I,B,S,L,EOF}
+    input  wire [31:0]         inst,
+    // Tín hiệu từ datapath
+    input  wire                alu_cond,
+    input  wire                alu_ovf,
+    input  wire                invalid_mem,
+    input  wire                pc_overflow,
+
+    // Control outputs tới datapath
+    output reg                 alu_en,
+    output reg                 reg_write_int,
+    output reg                 reg_write_fl,
+    output reg                 mem_we,
+    output reg                 pc_write,
+    output reg                 pc_src_branch, // chọn PC+4 hay branch target
+    output reg                 is_fetch_state,
+    output reg                 is_mem_state,
+    output                     mux_int_or_fl_1_w,
+    output                     mux_int_or_fl_2_w,
+    // Status cho testbench
+    output [2:0]               o_status,
+    output                     o_status_valid
+);
+
+reg [2:0] o_status_wait_r;
+reg [2:0] o_status_r;
+reg o_status_valid_r;
+reg [3:0] curr_state, next_state;
+
+wire [6:0] opcode_w;
+wire [6:0] funct7_w;
+wire [2:0] funct3_w;
+
+wire R_type_w, I_type_w, B_type_w, S_type_w, L_type_w, EOF_type_w;
+
+wire error_w;
+wire [2:0] o_status_w;
+wire o_status_valid_w;
+
+// ------------------------------------------------------
+// FSM state encoding
+// ------------------------------------------------------
+localparam RESET        = 4'd0;
+localparam IDLE         = 4'd1;
+localparam IF           = 4'd2;
+localparam ID           = 4'd3;
+localparam EX           = 4'd4;
+localparam MEMORY       = 4'd5;
+localparam WB           = 4'd6;
+localparam PC_GENERATION  = 4'd7;
+localparam END_PROC            = 4'd8;
+
+assign opcode_w = inst[6:0];
+assign funct3_w = inst[14:12];
+assign funct7_w = inst[31:25];
+
+assign R_type_w = inst_type[5];
+assign I_type_w = inst_type[4];
+assign B_type_w = inst_type[3];
+assign S_type_w = inst_type[2];
+assign L_type_w = inst_type[1];
+assign EOF_type_w = inst_type[0];
+
+assign o_status_w   = o_status_wait_r;
+assign o_status     = o_status_r;
+
+assign o_status_valid = o_status_valid_r;
+assign o_status_valid_w = next_state == END_PROC;
+
+
+// Error flag
+assign error_w = alu_ovf | invalid_mem | pc_overflow;
+
+assign mux_int_or_fl_1_w = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS);
+
+assign mux_int_or_fl_2_w = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS || opcode_w == `OP_FLW   ||  opcode_w == `OP_FSW);
+
+assign mux_int_or_fl_3_w = mux_int_or_fl_2_w || (funct7_w == `FUNCT7_FCLASS && opcode_w == `OP_FCLASS);
+
+
+// ------------------------------------------------------
+// FSM chuyển trạng thái
+// ------------------------------------------------------
+always @(*) begin
+    next_state = curr_state;
+    case (curr_state)
+        RESET        : next_state = IF;
+        IDLE         : next_state = IDLE;
+        IF        : next_state = ID;
+        ID       : next_state = EX;
+        EX    : begin
+            if (B_type_w) // B_type
+                next_state = PC_GENERATION;
+            else if (R_type_w || opcode_w == `OP_ADDI) // R_type or I_type
+                next_state = WB;
+            else if (EOF_type_w) // EOF_type
+                next_state = END_PROC;
+            else
+                next_state = MEMORY;
+        end
+        MEMORY: begin
+            if (L_type_w) // L_type
+                next_state = error_w ? END_PROC : WB;
+            else
+                next_state = PC_GENERATION;
+        end
+        WB    : next_state = PC_GENERATION;
+        PC_GENERATION: next_state = END_PROC;
+        END_PROC          : next_state = (error_w || EOF_type_w) ? IDLE : IF;
+        default      : next_state = IDLE;
+    endcase
+end
+
+// ------------------------------------------------------
+// Sinh control signal
+// ------------------------------------------------------
+always @(*) begin
+    // Default disable
+    alu_en          = 0;
+    reg_write_int   = 0;
+    reg_write_fl    = 0;
+    mem_we          = 0;
+    pc_write        = 0;
+    pc_src_branch   = 0;
+    is_fetch_state  = 0;
+    is_mem_state    = 0;
+    case (curr_state)
+        IF: begin
+            is_fetch_state = 1;
+        end
+        EX: begin
+            alu_en = 1;
+        end
+
+        MEMORY: begin
+            mem_we = S_type_w && ~error_w; // S_type
+            is_mem_state = 1;
+        end
+
+        WB: begin
+            if (~error_w) begin
+                reg_write_int = mux_int_or_fl_3_w;    // y hệt gốc
+                reg_write_fl  = ~mux_int_or_fl_3_w;   // y hệt gốc
+            end
+        end
+
+        PC_GENERATION: begin
+            pc_write      = 1;
+            pc_src_branch = inst_type[3] && alu_cond; // B_type + cond
+        end
+        
+    endcase
+end
+
+
+// ------------------------------------------------------
+// Status cho testbench
+// ------------------------------------------------------
+
+always @ (*) begin
+    case({R_type_w, I_type_w, B_type_w, S_type_w, EOF_type_w})
+        5'b10000: o_status_wait_r = error_w ? `INVALID_TYPE : `R_TYPE;
+        5'b01000: o_status_wait_r = error_w ? `INVALID_TYPE : `I_TYPE;
+        5'b00100: o_status_wait_r = error_w ? `INVALID_TYPE : `B_TYPE;
+        5'b00010: o_status_wait_r = error_w ? `INVALID_TYPE : `S_TYPE;
+        5'b00001: o_status_wait_r = error_w ? `INVALID_TYPE : `EOF_TYPE;
+        default:  o_status_wait_r = `INVALID_TYPE;
+    endcase
+end
+
+// ------------------------------------------------------
+// Trạng thái tuần tự
+// ------------------------------------------------------
+always @(posedge i_clk or negedge i_rst_n) begin
+    if (!i_rst_n)
+        curr_state <= RESET;
+    else
+        curr_state <= next_state;
+end
+
+always @ (posedge i_clk or negedge i_rst_n) begin
+	if(!i_rst_n) begin
+		o_status_r <=0;
+		o_status_valid_r <=0;
+	end
+	else begin
+		o_status_r <=  curr_state >= ID ?  o_status_w : 0;
+		o_status_valid_r <= o_status_valid_w;
+	end
+end
+
+
+endmodule
