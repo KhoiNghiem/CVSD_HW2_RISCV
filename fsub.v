@@ -43,6 +43,7 @@ module fsub #(
 
     // =================== Main comb logic ======================
     always @(*) begin
+        mant_diff = 0;
         if (fsub_en) begin
             a_has_greater_mag = (i_data_a[30:0] > i_data_b[30:0]);
 
@@ -95,7 +96,7 @@ module fsub #(
             else
                 o_data = packed_result;
 
-            fsub_invalid = (exp_final == 0) && (exp_final == 8'hFF);
+            fsub_invalid = (i_data_a[30:23] == 8'hff) || (i_data_b[30:23] == 8'hff) || (o_data[30:23] == 8'hff) || (exp_final == 0) && (exp_final == 8'hFF);
         end else begin
             o_data        = 0;
             fsub_invalid  = 0;

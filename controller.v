@@ -1,4 +1,5 @@
 module controller #(
+    parameter INST_W     = 17,
     parameter DATA_WIDTH = 32,
     parameter ADDR_WIDTH = 32
 )(
@@ -7,7 +8,7 @@ module controller #(
 
     // Tín hiệu từ decoder
     input  wire [6:0]          inst_type,   // {R,I,B,S,L,EOF}
-    input  wire [31:0]         inst,
+    input  wire [INST_W - 1:0]         inst,
     // Tín hiệu từ datapath
     input  wire                alu_cond,
     input  wire                alu_ovf,
@@ -27,8 +28,8 @@ module controller #(
     output reg                 pc_src_jalr,
     output                     is_jalr,
 
-    output                     mux_int_or_fl_1_w,
-    output                     mux_int_or_fl_2_w,
+    output                     int_or_float_1_mux,
+    output                     int_or_float_2_mux,
     // Status cho testbench
     output [2:0]               o_status,
     output                     o_status_valid
@@ -48,7 +49,7 @@ wire R_type_w, I_type_w, B_type_w, S_type_w, L_type_w, U_type_w, EOF_type_w;
 wire error_w;
 wire [2:0] o_status_w;
 wire o_status_valid_w;
-wire  mux_int_or_fl_3_w;
+wire  int_or_float_3_mux;
 
 // ------------------------------------------------------
 // FSM state encoding
@@ -64,8 +65,8 @@ localparam PC_GENERATION  = 4'd7;
 localparam END_PROC            = 4'd8;
 
 assign opcode_w = inst[6:0];
-assign funct3_w = inst[14:12];
-assign funct7_w = inst[31:25];
+assign funct3_w = inst[16:14];
+assign funct7_w = inst[13:7];
 
 assign R_type_w = inst_type[6];
 assign I_type_w = inst_type[5];
@@ -85,11 +86,11 @@ assign o_status_valid_w = next_state == END_PROC;
 // Error flag
 assign error_w = alu_ovf | invalid_mem | pc_overflow;
 
-assign mux_int_or_fl_1_w = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS || opcode_w == `OP_FMUL || opcode_w == `OP_FCVTWS);
+assign int_or_float_1_mux = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS || opcode_w == `OP_FMUL || opcode_w == `OP_FCVTWS);
 
-assign mux_int_or_fl_2_w = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS || opcode_w == `OP_FMUL || opcode_w == `OP_FLW   ||  opcode_w == `OP_FSW || opcode_w == `OP_FCVTWS);
+assign int_or_float_2_mux = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS || opcode_w == `OP_FMUL || opcode_w == `OP_FLW   ||  opcode_w == `OP_FSW || opcode_w == `OP_FCVTWS);
 
-assign mux_int_or_fl_3_w = mux_int_or_fl_2_w || (funct7_w == `FUNCT7_FCLASS && opcode_w == `OP_FCLASS)
+assign int_or_float_3_mux = int_or_float_2_mux || (funct7_w == `FUNCT7_FCLASS && opcode_w == `OP_FCLASS)
                                             || (funct7_w == `FUNCT7_FCVTWS && opcode_w == `OP_FCVTWS);
 
 assign is_jalr = (opcode_w == `OP_JALR && funct3_w == `FUNCT3_JALR);
@@ -164,8 +165,8 @@ always @(*) begin
 
         WB: begin
             if (~error_w) begin
-                reg_write_int = mux_int_or_fl_3_w;    // y hệt gốc
-                reg_write_fl  = ~mux_int_or_fl_3_w;   // y hệt gốc
+                reg_write_int = int_or_float_3_mux;    // y hệt gốc
+                reg_write_fl  = ~int_or_float_3_mux;   // y hệt gốc
             end
         end
 

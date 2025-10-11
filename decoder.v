@@ -1,4 +1,4 @@
-`include "/home/raid7_2/user13/r3k41030/CVSD/HW/hw2/1141_hw2/00_TB/define.v"
+// `include "/home/raid7_2/user13/r3k41030/CVSD/HW/hw2/1141_hw2/00_TB/define.v"
 
 module decoder #(
     parameter DATA_WIDTH = 32,
