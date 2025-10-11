@@ -42,18 +42,21 @@ module core #( // DO NOT MODIFY INTERFACE!!!
     reg  [ADDR_WIDTH-1:0] curr_pc, next_pc;
     reg  [DATA_WIDTH-1:0] inst_r;
 
+    wire [ADDR_WIDTH-1:0] pc_plus_4_w;
+
+
     // =========================================================
     // Decoder
     // =========================================================
     reg  [2:0] o_status_wait_r;
     
-    
     wire [4:0] rs1_addr, rs2_addr, rd_addr;
     wire signed [DATA_WIDTH-1:0] imm;
-    wire [5:0] inst_type;
+    wire [6:0] inst_type;
 
     wire alu_en, reg_write_int, reg_write_fl, mem_we, pc_write, pc_src_branch;
-    wire is_fetch_state, is_mem_state, mux_int_or_fl_1_w, mux_int_or_fl_2_w;
+    wire is_fetch_state, is_mem_state, mux_pc_sel, pc_src_jalr, is_jalr;
+    wire mux_int_or_fl_1_w, mux_int_or_fl_2_w;
     wire [2:0] status_w;
     wire status_valid_w;
 
@@ -87,13 +90,20 @@ module core #( // DO NOT MODIFY INTERFACE!!!
         end
     end
 
-    wire [ADDR_WIDTH-1:0] imm_pc = {{(ADDR_WIDTH-DATA_WIDTH){imm[DATA_WIDTH-1]}}, imm[DATA_WIDTH-1:0]}; // sign-extend
+    wire [ADDR_WIDTH-1:0] imm_pc = imm; // sign-extend
     
-    assign ALUPCRes_i_w = curr_pc + (imm_pc << 1);
+    assign ALUPCRes_i_w = curr_pc + (imm_pc);
 
     // assign ALUPCRes_i_w = curr_pc[30:0] + (imm_r<<1);
 
-    assign alu_in_a = mux_int_or_fl_1_w ? r1_data_w : f1_data_w;	// OK
+    assign alu_in_a = mux_pc_sel ? curr_pc : (mux_int_or_fl_1_w ? r1_data_w : f1_data_w);
+
+    assign pc_plus_4_w = curr_pc + 4;
+
+    assign mux_pc_sel = inst_type[1] ? 1 : 0;
+    
+
+    // assign alu_in_a = mux_int_or_fl_1_w ? r1_data_w : f1_data_w;	// OK
     assign alu_in_b = mux_int_or_fl_2_w ? r2_data_w : f2_data_w;	// OK
 
     assign o_addr = is_mem_state ? ALUout_w : curr_pc;	// OK
@@ -102,16 +112,27 @@ module core #( // DO NOT MODIFY INTERFACE!!!
     assign o_status       = status_w;		// OK
     assign o_status_valid = status_valid_w;	// OK
 
-    assign r_f_wdata_w = inst_type[1] ?  i_rdata : ALUout_w;	// OK
+    // assign r_f_wdata_w = inst_type[2] ?  i_rdata : ALUout_w;	// OK
+    assign r_f_wdata_w = is_jalr ? pc_plus_4_w : (inst_type[2] ? i_rdata : ALUout_w);
 
-    always @ (*) begin
+    always @(*) begin
         if(pc_write) begin
-            if(pc_src_branch) 
-                next_pc = ALUPCRes_i_w;
-            else 
-                next_pc = curr_pc + 4;
+            if(pc_src_branch)
+                next_pc = ALUPCRes_i_w;                // branch target
+            else if(pc_src_jalr)
+                next_pc = (ALUout_w & ~32'b1);         // JALR target = (rs1 + imm) & ~1
+            else
+                next_pc = curr_pc + 4;                 // normal
         end else
             next_pc = curr_pc;
+    end
+    
+    always @ (posedge i_clk or negedge i_rst_n) begin
+        if(!i_rst_n)
+            curr_pc <= 0;
+        else begin
+            curr_pc <= pc_write ? next_pc : curr_pc;
+        end
     end
 
     decoder #(
@@ -151,6 +172,10 @@ module core #( // DO NOT MODIFY INTERFACE!!!
         .pc_src_branch      (pc_src_branch),
         .is_fetch_state     (is_fetch_state),
         .is_mem_state       (is_mem_state),
+        // .mux_pc_sel         (mux_pc_sel),
+        .pc_src_jalr        (pc_src_jalr),
+        .is_jalr            (is_jalr),
+
         .mux_int_or_fl_1_w  (mux_int_or_fl_1_w),
         .mux_int_or_fl_2_w  (mux_int_or_fl_2_w),
         .o_status           (status_w),
@@ -202,19 +227,20 @@ module core #( // DO NOT MODIFY INTERFACE!!!
         .i_data_b  (alu_in_b),
         .i_imm     (imm),
         .i_in_valid(alu_en),
-        .i_inst    (inst_r),
+        // .i_inst    (inst_r),
+        .i_inst    ({inst_r[14:12], inst_r[31:25], inst_r[6:0]}),
         .o_data    (ALUout_w),
         .o_cond    (alu_cond),
         .o_ovf     (alu_ovf)
     );
 
+    reg [15:0] debug_counter;
 
-    always @ (posedge i_clk or negedge i_rst_n) begin
+    always @(posedge i_clk or negedge i_rst_n) begin
         if(!i_rst_n)
-            curr_pc <= 0;
-        else begin
-            curr_pc <= pc_write ? next_pc : curr_pc;
-        end
+            debug_counter <= 0;
+        else
+            debug_counter <= debug_counter + 1;
     end
 
 endmodule

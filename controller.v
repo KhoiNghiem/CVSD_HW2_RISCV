@@ -1,4 +1,3 @@
-
 module controller #(
     parameter DATA_WIDTH = 32,
     parameter ADDR_WIDTH = 32
@@ -7,7 +6,7 @@ module controller #(
     input  wire                i_rst_n,
 
     // Tín hiệu từ decoder
-    input  wire [5:0]          inst_type,   // {R,I,B,S,L,EOF}
+    input  wire [6:0]          inst_type,   // {R,I,B,S,L,EOF}
     input  wire [31:0]         inst,
     // Tín hiệu từ datapath
     input  wire                alu_cond,
@@ -24,6 +23,10 @@ module controller #(
     output reg                 pc_src_branch, // chọn PC+4 hay branch target
     output reg                 is_fetch_state,
     output reg                 is_mem_state,
+    // output reg                 mux_pc_sel,
+    output reg                 pc_src_jalr,
+    output                     is_jalr,
+
     output                     mux_int_or_fl_1_w,
     output                     mux_int_or_fl_2_w,
     // Status cho testbench
@@ -40,11 +43,12 @@ wire [6:0] opcode_w;
 wire [6:0] funct7_w;
 wire [2:0] funct3_w;
 
-wire R_type_w, I_type_w, B_type_w, S_type_w, L_type_w, EOF_type_w;
+wire R_type_w, I_type_w, B_type_w, S_type_w, L_type_w, U_type_w, EOF_type_w;
 
 wire error_w;
 wire [2:0] o_status_w;
 wire o_status_valid_w;
+wire  mux_int_or_fl_3_w;
 
 // ------------------------------------------------------
 // FSM state encoding
@@ -63,11 +67,12 @@ assign opcode_w = inst[6:0];
 assign funct3_w = inst[14:12];
 assign funct7_w = inst[31:25];
 
-assign R_type_w = inst_type[5];
-assign I_type_w = inst_type[4];
-assign B_type_w = inst_type[3];
-assign S_type_w = inst_type[2];
-assign L_type_w = inst_type[1];
+assign R_type_w = inst_type[6];
+assign I_type_w = inst_type[5];
+assign B_type_w = inst_type[4];
+assign S_type_w = inst_type[3];
+assign L_type_w = inst_type[2];
+assign U_type_w = inst_type[1];
 assign EOF_type_w = inst_type[0];
 
 assign o_status_w   = o_status_wait_r;
@@ -80,12 +85,14 @@ assign o_status_valid_w = next_state == END_PROC;
 // Error flag
 assign error_w = alu_ovf | invalid_mem | pc_overflow;
 
-assign mux_int_or_fl_1_w = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS);
+assign mux_int_or_fl_1_w = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS || opcode_w == `OP_FMUL || opcode_w == `OP_FCVTWS);
 
-assign mux_int_or_fl_2_w = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS || opcode_w == `OP_FLW   ||  opcode_w == `OP_FSW);
+assign mux_int_or_fl_2_w = !(opcode_w == `OP_FSUB  || opcode_w == `OP_FCLASS || opcode_w == `OP_FMUL || opcode_w == `OP_FLW   ||  opcode_w == `OP_FSW || opcode_w == `OP_FCVTWS);
 
-assign mux_int_or_fl_3_w = mux_int_or_fl_2_w || (funct7_w == `FUNCT7_FCLASS && opcode_w == `OP_FCLASS);
+assign mux_int_or_fl_3_w = mux_int_or_fl_2_w || (funct7_w == `FUNCT7_FCLASS && opcode_w == `OP_FCLASS)
+                                            || (funct7_w == `FUNCT7_FCVTWS && opcode_w == `OP_FCVTWS);
 
+assign is_jalr = (opcode_w == `OP_JALR && funct3_w == `FUNCT3_JALR);
 
 // ------------------------------------------------------
 // FSM chuyển trạng thái
@@ -100,7 +107,7 @@ always @(*) begin
         EX    : begin
             if (B_type_w) // B_type
                 next_state = PC_GENERATION;
-            else if (R_type_w || opcode_w == `OP_ADDI) // R_type or I_type
+            else if (R_type_w || opcode_w == `OP_ADDI || opcode_w == `OP_JALR || U_type_w) // R_type or I_type
                 next_state = WB;
             else if (EOF_type_w) // EOF_type
                 next_state = END_PROC;
@@ -120,9 +127,11 @@ always @(*) begin
     endcase
 end
 
+
 // ------------------------------------------------------
 // Sinh control signal
 // ------------------------------------------------------
+
 always @(*) begin
     // Default disable
     alu_en          = 0;
@@ -133,12 +142,19 @@ always @(*) begin
     pc_src_branch   = 0;
     is_fetch_state  = 0;
     is_mem_state    = 0;
+    // mux_pc_sel      = 0;
+    pc_src_jalr     = 0;
     case (curr_state)
         IF: begin
             is_fetch_state = 1;
         end
+        
         EX: begin
             alu_en = 1;
+            // if (U_type_w) // AUIPC, LUI
+            //     mux_pc_sel = 1;
+            // else 
+            //     mux_pc_sel = 0;
         end
 
         MEMORY: begin
@@ -155,7 +171,14 @@ always @(*) begin
 
         PC_GENERATION: begin
             pc_write      = 1;
-            pc_src_branch = inst_type[3] && alu_cond; // B_type + cond
+            if (B_type_w && alu_cond)
+                pc_src_branch = 1;
+            else if (opcode_w == `OP_JALR)
+                pc_src_jalr = 1;
+            else begin
+                pc_src_branch = 0;
+                pc_src_jalr = 0;
+            end
         end
         
     endcase
@@ -167,12 +190,13 @@ end
 // ------------------------------------------------------
 
 always @ (*) begin
-    case({R_type_w, I_type_w, B_type_w, S_type_w, EOF_type_w})
-        5'b10000: o_status_wait_r = error_w ? `INVALID_TYPE : `R_TYPE;
-        5'b01000: o_status_wait_r = error_w ? `INVALID_TYPE : `I_TYPE;
-        5'b00100: o_status_wait_r = error_w ? `INVALID_TYPE : `B_TYPE;
-        5'b00010: o_status_wait_r = error_w ? `INVALID_TYPE : `S_TYPE;
-        5'b00001: o_status_wait_r = error_w ? `INVALID_TYPE : `EOF_TYPE;
+    case({R_type_w, I_type_w, B_type_w, S_type_w, U_type_w, EOF_type_w})
+        6'b100000: o_status_wait_r = error_w ? `INVALID_TYPE : `R_TYPE;
+        6'b010000: o_status_wait_r = error_w ? `INVALID_TYPE : `I_TYPE;
+        6'b001000: o_status_wait_r = error_w ? `INVALID_TYPE : `B_TYPE;
+        6'b000100: o_status_wait_r = error_w ? `INVALID_TYPE : `S_TYPE;
+        6'b000010: o_status_wait_r = error_w ? `INVALID_TYPE : `U_TYPE;
+        6'b000001: o_status_wait_r = error_w ? `INVALID_TYPE : `EOF_TYPE;
         default:  o_status_wait_r = `INVALID_TYPE;
     endcase
 end
